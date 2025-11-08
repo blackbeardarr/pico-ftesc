@@ -1,0 +1,10 @@
+# Ignore everything by default
+*
+
+# Allow only specific files
+!main.py
+!ftesc_libary.py
+!README.md
+
+# Allow the .gitignore itself
+!.gitignore
