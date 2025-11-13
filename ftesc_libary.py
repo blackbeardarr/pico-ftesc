@@ -31,10 +31,12 @@ class FTESCController:
         keep_alive_interval_ms: int = 150,
         telemetry_interval_ms: int = 1000,
         response_timeout_ms: int = 100,
+        log_frames: bool = True,
     ) -> None:
         self.keep_alive_interval_ms = keep_alive_interval_ms
         self.telemetry_interval_ms = telemetry_interval_ms
         self.response_timeout_ms = response_timeout_ms
+        self.log_frames = log_frames
         self.uart = UART(
             uart_id,
             baudrate=baudrate,
@@ -44,6 +46,9 @@ class FTESCController:
             tx=Pin(tx_pin),
             rx=Pin(rx_pin),
         )
+
+    def set_logging(self, enabled: bool) -> None:
+        self.log_frames = bool(enabled)
 
     # -----------------------------
     # Low-level framing & CRC logic
@@ -80,7 +85,8 @@ class FTESCController:
         frame[crc_index] = (crc >> 8) & 0xFF
         frame[crc_index + 1] = crc & 0xFF
         frame[-1] = END_BYTE
-        print("TX frame:", ubinascii.hexlify(frame).decode().upper())
+        if self.log_frames:
+            print("TX frame:", ubinascii.hexlify(frame).decode().upper())
         self.uart.write(frame)
 
     def read_response(self, expect_silence: bool = False):
@@ -96,51 +102,61 @@ class FTESCController:
 
         if not buffer:
             if expect_silence:
-                print("RX idle (no response defined for this command)")
+                if self.log_frames:
+                    print("RX idle (no response defined for this command)")
                 return None
-            print("RX timeout (no bytes)")
+            if self.log_frames:
+                print("RX timeout (no bytes)")
             return None
 
-        print("RX raw  :", ubinascii.hexlify(buffer).decode().upper())
+        if self.log_frames:
+            print("RX raw  :", ubinascii.hexlify(buffer).decode().upper())
 
         start_byte = buffer[0]
         if start_byte not in (START_BYTE_SHORT, START_BYTE_LONG):
-            print("RX error: bad STX")
+            if self.log_frames:
+                print("RX error: bad STX")
             return None
 
         if buffer[-1] != END_BYTE:
-            print("RX error: missing ETX")
+            if self.log_frames:
+                print("RX error: missing ETX")
             return None
 
         if start_byte == START_BYTE_SHORT:
             if len(buffer) < 1 + 1 + 1 + 2 + 1:
-                print("RX error: frame too short for header/CRC")
+                if self.log_frames:
+                    print("RX error: frame too short for header/CRC")
                 return None
             data_len = buffer[1]
             body_start = 2
         else:
             if len(buffer) < 1 + 2 + 1 + 2 + 1:
-                print("RX error: frame too short for header/CRC")
+                if self.log_frames:
+                    print("RX error: frame too short for header/CRC")
                 return None
             data_len = (buffer[1] << 8) | buffer[2]
             body_start = 3
 
         body_end = body_start + data_len
         if len(buffer) < body_end + 3:
-            print("RX error: frame too short for CRC")
+            if self.log_frames:
+                print("RX error: frame too short for CRC")
             return None
 
         body = buffer[body_start:body_end]
         received_crc = (buffer[body_end] << 8) | buffer[body_end + 1]
         calc_crc = self._calc_crc16(body)
         if received_crc != calc_crc:
-            print("RX error: CRC mismatch", received_crc, "!=", calc_crc)
+            if self.log_frames:
+                print("RX error: CRC mismatch", received_crc, "!=", calc_crc)
             return None
 
         cmd = body[0]
         data = body[1:]
-        print("RX len  :", data_len)
-        print("RX cmd  :", hex(cmd), "| data:", ubinascii.hexlify(data).decode().upper())
+        if self.log_frames:
+            print("RX len  :", data_len)
+            print("RX cmd  :", hex(cmd), "| data:", ubinascii.hexlify(data).decode().upper())
         return cmd, data
 
     # -----------------------------
@@ -171,12 +187,13 @@ class FTESCController:
         self.send_command(CMD_OBTAIN_DATA_ONCE)
         resp = self.read_response()
         if not resp:
-            return
+            return None
         cmd, data = resp
         if cmd != CMD_OBTAIN_DATA_ONCE:
-            print("Telemetry warning: expected CMD 0x00, got", hex(cmd))
-            return
-        self._decode_telemetry(data)
+            if self.log_frames:
+                print("Telemetry warning: expected CMD 0x00, got", hex(cmd))
+            return None
+        return self._decode_telemetry(data)
 
     def _decode_telemetry(self, data: bytes) -> None:
         if len(data) < 28:
@@ -194,18 +211,32 @@ class FTESCController:
         motor_temp = ustruct.unpack(">h", data[20:22])[0] / 100.0
         cpu_util = ustruct.unpack(">h", data[22:24])[0] / 100.0
 
-        print(
-            "Telemetry -> MCU:{:d} Err:{:d} Vbatt:{:.2f}V Ibatt:{:.2f}A Imotor:{:.2f}A "
-            "eRPM:{} Duty:{:.1f}% MOS:{:.1f}°C Motor:{:.1f}°C CPU:{:.1f}%".format(
-                mcu_id,
-                error_code,
-                battery_voltage,
-                battery_current,
-                motor_current,
-                motor_erpm,
-                duty_percent,
-                mos_temp,
-                motor_temp,
-                cpu_util,
+        info = {
+            "mcu_id": mcu_id,
+            "error_code": error_code,
+            "battery_voltage": battery_voltage,
+            "battery_current": battery_current,
+            "motor_current": motor_current,
+            "motor_erpm": motor_erpm,
+            "duty_percent": duty_percent,
+            "mosfet_temp": mos_temp,
+            "motor_temp": motor_temp,
+            "cpu_utilization": cpu_util,
+        }
+        if self.log_frames:
+            print(
+                "Telemetry -> MCU:{:d} Err:{:d} Vbatt:{:.2f}V Ibatt:{:.2f}A Imotor:{:.2f}A "
+                "eRPM:{} Duty:{:.1f}% MOS:{:.1f}°C Motor:{:.1f}°C CPU:{:.1f}%".format(
+                    mcu_id,
+                    error_code,
+                    battery_voltage,
+                    battery_current,
+                    motor_current,
+                    motor_erpm,
+                    duty_percent,
+                    mos_temp,
+                    motor_temp,
+                    cpu_util,
+                )
             )
-        )
+        return info
