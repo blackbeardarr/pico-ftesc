@@ -17,6 +17,7 @@ CMD_OBTAIN_DATA_ONCE = 0x00
 CMD_KEEP_ALIVE = 0x19
 CMD_SET_SPEED = 0x27
 CMD_SET_BRAKE_CURRENT = 0x06
+CMD_SET_CURRENT = 0x04
 
 
 class FTESCController:
@@ -181,6 +182,16 @@ class FTESCController:
         milli_amps = int(current_amps * 1000)
         payload = ustruct.pack(">i", milli_amps)
         self.send_command(CMD_SET_BRAKE_CURRENT, payload)
+        self.read_response(expect_silence=True)
+
+    def send_drive_current(self, current_amps: float):
+        """
+        Command a motor drive current (amps). Positive = forward torque, negative = reverse.
+        Scaling: value * 1000 per FTESC spec §3.1.4 (int32 big endian).
+        """
+        milli_amps = int(current_amps * 1000)
+        payload = ustruct.pack(">i", milli_amps)
+        self.send_command(CMD_SET_CURRENT, payload)
         self.read_response(expect_silence=True)
 
     def request_telemetry(self):
